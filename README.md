@@ -7,7 +7,7 @@ Everything is fetched and packaged inside the browser. There is no converter ser
 ## Highlights
 
 - One click downloads the entire post as one ZIP
-- Supports single posts and multi-item carousels
+- Supports single posts, multi-item carousels, and Reels
 - Preserves image, video, and actual GIF media in carousel order
 - Selects the largest valid media candidate Instagram exposes
 - Compact top-left `Download` control on profile tiles and opened posts
@@ -16,13 +16,13 @@ Everything is fetched and packaged inside the browser. There is no converter ser
 - Clear filenames containing the Instagram account name and post code
 - Automatic GitHub update and download URLs in the userscript metadata
 
-## Version 1.2.0
+## Version 1.2.1
 
-- Shrinks the download control to roughly half its previous visual footprint.
-- Changes the idle label from `Download ZIP` to `Download`.
-- Adds GitHub homepage, support, update, and download metadata.
-- Requires a validated Instagram account name before naming an archive.
-- Keeps the one-click local ZIP workflow unchanged.
+- Recognizes both `/reel/<code>/` and `/reels/<code>/` links.
+- Adds the Download button to profile Reels tiles that use background thumbnails.
+- Places the reel button above playback controls so it receives clicks.
+- Keeps one route button attached to the visible reel as the feed scrolls.
+- Preserves the compact control, carousel ZIP workflow, and existing permissions.
 
 ## Requirements
 
@@ -78,7 +78,7 @@ These examples use public carousel content from NASA's official [`@nasawebb`](ht
 
 ## How it works
 
-1. The script observes Instagram's changing page DOM and identifies `/p/`, `/reel/`, and legacy `/tv/` permalinks.
+1. The script observes Instagram's changing page DOM and identifies `/p/`, `/reel/`, `/reels/`, and legacy `/tv/` permalinks. Profile Reels grids with CSS background thumbnails are supported.
 2. It matches the permalink code to Instagram's embedded hydration data. If necessary, it fetches the same-origin permalink HTML once and parses the same payload there.
 3. It validates the declared carousel count, stable child IDs, HTTPS media URLs, and supported Instagram CDN hosts.
 4. It selects the largest valid image or video candidate for every child while preserving carousel order.
@@ -131,7 +131,7 @@ npm install
 npm test
 ```
 
-The 14-case suite checks metadata, compact desktop and mobile controls, highest-resolution media selection, ordered mixed-media ZIP output, UTF-8 ZIP headers, SPA reinjection, same-origin permalink fallback, required account naming, incomplete carousels, duplicate IDs, media request failure, the shared memory limit, and cancellation during fetch, packing, and final save.
+The 17-case suite checks metadata, compact desktop and mobile controls, highest-resolution media selection, ordered mixed-media ZIP output, UTF-8 ZIP headers, SPA reinjection, same-origin permalink fallback, required account naming, incomplete carousels, duplicate IDs, media request failure, the shared memory limit, and cancellation during fetch, packing, and final save. Reel regressions cover both URL forms, a sanitized real media schema, CSS background tiles, overlapping playback controls, and button rebinding after scrolling.
 
 ## File overview
 
@@ -146,7 +146,7 @@ The 14-case suite checks metadata, compact desktop and mobile controls, highest-
 ## Project details
 
 - Userscript: `Instagram Carousel Downloader`
-- Version: `1.2.0`
+- Version: `1.2.1`
 - Author: [saintordevil](https://github.com/saintordevil)
 - License: MIT
 

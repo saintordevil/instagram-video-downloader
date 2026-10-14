@@ -1,0 +1,34 @@
+{
+  "carousel_media": null,
+  "carousel_media_count": null,
+  "code": "Dec_xKUP044",
+  "has_audio": true,
+  "image_versions2": {
+    "candidates": []
+  },
+  "media_type": 2,
+  "pk": "900000000000000123",
+  "user": {
+    "username": "fixture_user"
+  },
+  "video_versions": [
+    {
+      "height": 1280,
+      "type": 101,
+      "url": "https://cdn.example.test/media/video-large.mp4",
+      "width": 720
+    },
+    {
+      "height": 1280,
+      "type": 102,
+      "url": "https://cdn.example.test/media/video-small.mp4",
+      "width": 720
+    },
+    {
+      "height": 1280,
+      "type": 103,
+      "url": "https://cdn.example.test/media/video-small.mp4",
+      "width": 720
+    }
+  ]
+}

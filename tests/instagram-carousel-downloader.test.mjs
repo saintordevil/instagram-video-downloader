@@ -18,6 +18,7 @@ process.env.TEMP = ownedTempDir;
 process.env.TMP = ownedTempDir;
 
 const require = createRequire(import.meta.url);
+
 const playwrightVersion = require('playwright/package.json').version;
 const { chromium } = require('playwright');
 const source = fs.readFileSync(scriptPath, 'utf8');
@@ -302,8 +303,8 @@ globalThis.GM_download = function (options) {
 
 function metadataChecks() {
     assert.match(source, /@name\s+Instagram Carousel Downloader/);
-    assert.match(source, /@version\s+1\.2\.0/);
-    assert.match(source, /const VERSION = '1\.2\.0'/);
+    assert.match(source, /@version\s+1\.2\.1/);
+    assert.match(source, /const VERSION = '1\.2\.1'/);
     assert.match(source, /@license\s+MIT/);
     assert.match(source, /@homepageURL\s+https:\/\/github\.com\/saintordevil\/instagram-carousel-downloader/);
     assert.match(source, /@supportURL\s+https:\/\/github\.com\/saintordevil\/instagram-carousel-downloader\/issues/);
@@ -337,7 +338,7 @@ async function createFixtureContext(browser, { mode = 'success', initialHtml, po
     page.on('pageerror', (error) => pageErrors.push(error.message));
     await page.route('https://www.instagram.com/**', async (route) => {
         const url = new URL(route.request().url());
-        const isPostRequest = /\/(p|reel|tv)\//.test(url.pathname);
+        const isPostRequest = /\/(p|reels?|tv)\/[^/]+\/?$/.test(url.pathname);
         await route.fulfill({
             status: 200,
             contentType: 'text/html; charset=utf-8',
@@ -399,6 +400,85 @@ async function main() {
 
     const browser = await chromium.connect(server.wsEndpoint());
     try {
+        await runCase(results, 'real-reel-schema-and-both-url-forms', async () => {
+            const post = JSON.parse(fs.readFileSync(path.join(here, 'reel-capture.json'), 'utf8'));
+            const html = fixtureHtml({ post, directRoute: true }).replace(
+                `<img alt="Fixture carousel" src="${coverDataUri}">`,
+                '<div style="position:relative;width:360px;height:640px"><div style="position:relative;z-index:0"><div style="position:relative;z-index:0"><video style="display:block;width:360px;height:640px"></video></div></div><div data-playback-overlay style="position:absolute;inset:0;z-index:1"></div></div>',
+            );
+            const fixture = await createFixtureContext(browser, { initialHtml: html, postHtml: html });
+            try {
+                await fixture.page.goto(`https://www.instagram.com/reels/${post.code}/`);
+                await waitForButtonCount(fixture.page, 1);
+                const references = await fixture.page.evaluate((code) => {
+                    const parse = globalThis.__IGCDL_TEST_API__.parsePostReference;
+                    return {
+                        plural: parse(`/reels/${code}/`),
+                        profile: parse(`/fixture_user/reel/${code}/`),
+                        grid: parse('/fixture_user/reels/'),
+                        audio: parse('/reels/audio/123456/'),
+                        audioRoot: parse('/reels/audio/'),
+                    };
+                }, post.code);
+                assert.equal(references.plural.code, post.code);
+                assert.equal(references.plural.kind, 'reel');
+                assert.equal(references.plural.permalink, `https://www.instagram.com/reel/${post.code}/`);
+                assert.equal(references.profile.username, 'fixture_user');
+                assert.equal(references.grid, null);
+                assert.equal(references.audio, null);
+                assert.equal(references.audioRoot, null);
+                assert.equal(await fixture.page.locator('.igcdl-download-button').evaluate(b => {
+                    const r = b.getBoundingClientRect();
+                    return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                }), true, 'reel button must receive clicks above playback overlays');
+                await fixture.page.locator('.igcdl-download-button').click();
+                await waitForButtonState(fixture.page, 'complete');
+                const bytes = await fixture.page.evaluate(async () => Array.from(new Uint8Array(await globalThis.__IGCDL_TEST_ARCHIVE_BLOB__.arrayBuffer())));
+                const entries = parseStoredZip(bytes);
+                assert.equal(entries.length, 1);
+                assert.match(entries[0].name, /Dec_xKUP044.*video\.mp4$/);
+                assert.equal(entries[0].data.toString(), 'fixture-video-large');
+                assert.deepEqual(fixture.pageErrors, []);
+            } finally { await closeContext(fixture.context); }
+        });
+
+        await runCase(results, 'background-reel-grid-downloads-via-permalink', async () => {
+            const post = JSON.parse(fs.readFileSync(path.join(here, 'reel-capture.json'), 'utf8'));
+            const html = fixtureHtml({ post, includeHydration: false })
+                .replace(`/fixture_user/p/${post.code}/`, `/fixture_user/reel/${post.code}/`)
+                .replace(`<img alt="Fixture carousel" src="${coverDataUri}">`,
+                    `<div style="background-image:url('${coverDataUri}');display:block;width:100%;height:100%"></div>`);
+            const fixture = await createFixtureContext(browser, { initialHtml: html, postHtml: fixtureHtml({ post, directRoute: true }) });
+            try {
+                await fixture.page.goto('https://www.instagram.com/fixture_user/reels/');
+                await waitForButtonCount(fixture.page, 1);
+                await fixture.page.locator('.igcdl-download-button').click();
+                await waitForButtonState(fixture.page, 'complete');
+                assert.equal(await fixture.page.evaluate(() => globalThis.__IGCDL_TEST_DOWNLOADS__.length), 1);
+                assert.ok(fixture.logs.some(line => line.includes('post-fetch-complete')));
+                assert.deepEqual(fixture.pageErrors, []);
+            } finally { await closeContext(fixture.context); }
+        });
+
+        await runCase(results, 'reel-scroll-rebinds-one-button-to-visible-video', async () => {
+            const post = JSON.parse(fs.readFileSync(path.join(here, 'reel-capture.json'), 'utf8'));
+            const html = `<main><div><video style="width:360px;height:640px"></video></div><div style="margin-top:400px"><video style="width:800px;height:1000px"></video></div></main>`;
+            const fixture = await createFixtureContext(browser, { initialHtml: html, postHtml: html });
+            try {
+                await fixture.page.goto(`https://www.instagram.com/reels/${post.code}/`);
+                await waitForButtonCount(fixture.page, 1);
+                assert.equal(await fixture.page.locator('.igcdl-download-button').evaluate(b => b.parentElement.querySelector('video') === document.querySelector('video')), true);
+                await fixture.page.evaluate(() => {
+                    history.pushState({}, '', '/reels/SECONDPOST_67890/');
+                    document.querySelectorAll('video')[1].scrollIntoView();
+                });
+                await fixture.page.waitForFunction(() => document.querySelector('.igcdl-download-button')?.dataset.igcdlCode === 'SECONDPOST_67890');
+                await waitForButtonCount(fixture.page, 1);
+                assert.equal(await fixture.page.locator('.igcdl-download-button').evaluate(b => b.parentElement.querySelector('video') === document.querySelectorAll('video')[1]), true);
+                assert.deepEqual(fixture.pageErrors, []);
+            } finally { await closeContext(fixture.context); }
+        });
+
         await runCase(results, 'mixed-carousel-builds-one-valid-clearly-named-zip', async () => {
             const post = makeMixedPost();
             const html = fixtureHtml({ post, includeHydration: true });

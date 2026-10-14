@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram Carousel Downloader
 // @namespace    https://github.com/saintordevil
-// @version      1.2.0
+// @version      1.2.1
 // @description  Download every image, video, and GIF from an Instagram post as one clearly named ZIP.
 // @author       saintordevil
 // @license      MIT
@@ -21,7 +21,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.2.0';
+    const VERSION = '1.2.1';
     const PREFIX = '[IGCarouselDL]';
     const BUTTON_CLASS = 'igcdl-download-button';
     const LABEL_CLASS = 'igcdl-download-label';
@@ -89,21 +89,20 @@
             return null;
         }
 
-        const match = url.pathname.match(/\/(p|reel|tv)\/([^/?#]+)/i);
+        const match = url.pathname.match(/^\/(?:([A-Za-z0-9._]+)\/)?(p|reels?|tv)\/([^/?#]+)\/?$/i);
         if (!match) return null;
 
-        const kind = match[1].toLowerCase();
+        const kind = match[2].toLowerCase().replace(/^reels$/, 'reel');
         let code;
         try {
-            code = decodeURIComponent(match[2]);
+            code = decodeURIComponent(match[3]);
         } catch {
-            code = match[2];
+            code = match[3];
         }
+        if (kind === 'reel' && /^(audio|liked_by)$/i.test(code)) return null;
         if (!/^[A-Za-z0-9_-]{5,100}$/.test(code)) return null;
 
-        const segments = url.pathname.split('/').filter(Boolean);
-        const kindIndex = segments.findIndex((segment) => segment.toLowerCase() === kind);
-        const username = kindIndex > 0 ? segments[kindIndex - 1] : '';
+        const username = match[1] || '';
 
         return {
             code,
@@ -1206,6 +1205,13 @@
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation();
+            if (context === 'reel-route') {
+                const current = parsePostReference(location.href);
+                if (!current || current.code !== reference.code) {
+                    scheduleScan();
+                    return;
+                }
+            }
             void startDownload(reference);
         }, true);
         return button;
@@ -1310,6 +1316,39 @@
         return false;
     }
 
+    function chooseVisibleReel(scope) {
+        let best = null;
+        let bestArea = 0;
+        for (const video of scope.querySelectorAll('video')) {
+            const rect = video.getBoundingClientRect();
+            if (rect.width < 180 || rect.height < 180) continue;
+            const width = Math.max(0, Math.min(rect.right, innerWidth) - Math.max(rect.left, 0));
+            const height = Math.max(0, Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0));
+            const area = width * height;
+            if (area > bestArea) {
+                best = video;
+                bestArea = area;
+            }
+        }
+        return best;
+    }
+
+    function reelMediaHost(video) {
+        const rect = video.getBoundingClientRect();
+        let host = video.parentElement;
+        let best = host;
+        // Playback controls sit above several nested stacking contexts.
+        // Mount on the outer video-sized wrapper, without crossing into the feed.
+        for (let depth = 0; host && depth < 16; depth += 1, host = host.parentElement) {
+            const candidate = host.getBoundingClientRect();
+            if (!dimensionsMatch(rect, candidate, 12)
+                || Math.abs(rect.x - candidate.x) > 12
+                || Math.abs(rect.y - candidate.y) > 12) break;
+            best = host;
+        }
+        return best;
+    }
+
     function scanForButtons() {
         if (!document.body) return 0;
         let added = 0;
@@ -1320,7 +1359,8 @@
             const path = new URL(link.href, location.href).pathname;
             if (/\/(liked_by|c)\//i.test(path)) continue;
 
-            const media = link.querySelector('img, video');
+            // Reel grids use a CSS background thumbnail rather than an img.
+            const media = link.querySelector('img, video, [style*="background-image"]');
             if (!media || !isLargeMediaElement(media)) continue;
             const linkRect = link.getBoundingClientRect();
             if (linkRect.width < 180 || linkRect.height < 180) continue;
@@ -1335,11 +1375,19 @@
         }
 
         const currentReference = parsePostReference(location.href);
+        const main = document.querySelector('main');
+        const reelMedia = currentReference && currentReference.kind === 'reel' && main
+            ? chooseVisibleReel(main) : null;
+        const reelHost = reelMedia ? reelMediaHost(reelMedia) : null;
+        for (const button of document.querySelectorAll(`.${BUTTON_CLASS}[data-igcdl-context="reel-route"]`)) {
+            if (!currentReference || button.dataset.igcdlCode !== currentReference.code || button.parentElement !== reelHost) {
+                button.remove();
+            }
+        }
         if (currentReference) {
-            const main = document.querySelector('main');
             if (main && !scopeHasButton(main, currentReference.code)) {
-                const media = chooseLargestMedia(main, currentReference);
-                if (media && addButton(mediaHost(media), currentReference, 'route')) added += 1;
+                const media = reelMedia || chooseLargestMedia(main, currentReference);
+                if (media && addButton(reelHost || mediaHost(media), currentReference, reelMedia ? 'reel-route' : 'route')) added += 1;
             }
         }
 
@@ -1529,6 +1577,10 @@
         mutationObserver.observe(document.body, { childList: true, subtree: true });
         window.addEventListener('popstate', scheduleScan);
         window.addEventListener('hashchange', scheduleScan);
+        document.addEventListener('scroll', () => {
+            const reference = parsePostReference(location.href);
+            if (reference && reference.kind === 'reel') scheduleScan();
+        }, { capture: true, passive: true });
         log('log', 'ready', { version: VERSION, route: location.pathname });
     }
 
