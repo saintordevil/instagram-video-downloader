@@ -1,14 +1,14 @@
 // ==UserScript==
-// @name         Instagram Carousel Downloader
+// @name         Instagram Video Downloader
 // @namespace    https://github.com/saintordevil
-// @version      1.3.0
-// @description  Download every image, video, and GIF from an Instagram post or Reel as individual files.
+// @version      1.3.1
+// @description  Download videos, Reels, images, and GIFs from Instagram posts as individual files.
 // @author       saintordevil
 // @license      MIT
-// @homepageURL  https://github.com/saintordevil/instagram-carousel-downloader
-// @supportURL   https://github.com/saintordevil/instagram-carousel-downloader/issues
-// @updateURL    https://raw.githubusercontent.com/saintordevil/instagram-carousel-downloader/master/instagram-carousel-downloader.user.js
-// @downloadURL  https://raw.githubusercontent.com/saintordevil/instagram-carousel-downloader/master/instagram-carousel-downloader.user.js
+// @homepageURL  https://github.com/saintordevil/instagram-video-downloader
+// @supportURL   https://github.com/saintordevil/instagram-video-downloader/issues
+// @updateURL    https://raw.githubusercontent.com/saintordevil/instagram-video-downloader/master/instagram-video-downloader.user.js
+// @downloadURL  https://raw.githubusercontent.com/saintordevil/instagram-video-downloader/master/instagram-video-downloader.user.js
 // @match        https://www.instagram.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_download
@@ -21,13 +21,13 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.3.0';
-    const PREFIX = '[IGCarouselDL]';
-    const BUTTON_CLASS = 'igcdl-download-button';
-    const LABEL_CLASS = 'igcdl-download-label';
-    const STYLE_ID = 'igcdl-styles';
-    const TOAST_ID = 'igcdl-toast';
-    const SINGLETON_ATTR = 'data-igcdl-version';
+    const VERSION = '1.3.1';
+    const PREFIX = '[IGVideoDL]';
+    const BUTTON_CLASS = 'igvdl-download-button';
+    const LABEL_CLASS = 'igvdl-download-label';
+    const STYLE_ID = 'igvdl-styles';
+    const TOAST_ID = 'igvdl-toast';
+    const SINGLETON_ATTR = 'data-igvdl-version';
     const MAX_MEDIA_ITEMS = 50;
     const FETCH_TIMEOUT_MS = 15_000;
     const MEDIA_FETCH_TIMEOUT_MS = 90_000;
@@ -557,7 +557,7 @@
             const hostname = url.hostname.toLowerCase();
             const isInstagramCdn = hostname === 'cdninstagram.com' || hostname.endsWith('.cdninstagram.com');
             const isFacebookCdn = hostname === 'fbcdn.net' || hostname.endsWith('.fbcdn.net');
-            const isTestHost = Boolean(globalThis.__IGCDL_TEST_MODE__) && hostname.endsWith('.example.test');
+            const isTestHost = Boolean(globalThis.__IGVDL_TEST_MODE__) && hostname.endsWith('.example.test');
             return isInstagramCdn || isFacebookCdn || isTestHost;
         } catch {
             return false;
@@ -696,7 +696,7 @@
 
     function setButtonState(code, state, label) {
         for (const button of document.querySelectorAll(`.${BUTTON_CLASS}`)) {
-            if (button.dataset.igcdlCode !== code) continue;
+            if (button.dataset.igvdlCode !== code) continue;
             button.dataset.state = state;
             button.setAttribute('aria-busy', String(state === 'resolving' || state === 'downloading'));
             button.title = state === 'resolving' || state === 'downloading'
@@ -715,7 +715,7 @@
             resetTimers.delete(code);
             if (activeRuns.has(code)) return;
             for (const button of document.querySelectorAll(`.${BUTTON_CLASS}`)) {
-                if (button.dataset.igcdlCode !== code || button.dataset.state !== expectedState) continue;
+                if (button.dataset.igvdlCode !== code || button.dataset.state !== expectedState) continue;
                 button.dataset.state = 'idle';
                 button.setAttribute('aria-busy', 'false');
                 button.title = 'Download media from this Instagram post';
@@ -740,7 +740,7 @@
         document.body.appendChild(toast);
 
         toastTimer = setTimeout(() => {
-            toast.classList.add('igcdl-toast-hide');
+            toast.classList.add('igvdl-toast-hide');
             setTimeout(() => toast.remove(), 220);
         }, 3_800);
     }
@@ -756,8 +756,8 @@
     }
 
     function yieldToBrowser(signal) {
-        const testDelay = globalThis.__IGCDL_TEST_MODE__
-            ? Math.max(0, Number(globalThis.__IGCDL_TEST_YIELD_DELAY_MS__) || 0)
+        const testDelay = globalThis.__IGVDL_TEST_MODE__
+            ? Math.max(0, Number(globalThis.__IGVDL_TEST_YIELD_DELAY_MS__) || 0)
             : 0;
         return new Promise((resolve) => {
             if (signal && signal.aborted) {
@@ -1064,7 +1064,7 @@
     function createDownloadIcon() {
         const namespace = 'http://www.w3.org/2000/svg';
         const svg = document.createElementNS(namespace, 'svg');
-        svg.setAttribute('class', 'igcdl-download-icon');
+        svg.setAttribute('class', 'igvdl-download-icon');
         svg.setAttribute('viewBox', '0 0 24 24');
         svg.setAttribute('width', '12');
         svg.setAttribute('height', '12');
@@ -1083,16 +1083,16 @@
         const button = document.createElement('button');
         button.type = 'button';
         button.className = BUTTON_CLASS;
-        button.dataset.igcdlCode = reference.code;
-        button.dataset.igcdlPermalink = reference.permalink;
-        button.dataset.igcdlContext = context;
+        button.dataset.igvdlCode = reference.code;
+        button.dataset.igvdlPermalink = reference.permalink;
+        button.dataset.igvdlContext = context;
         button.dataset.state = 'idle';
         button.setAttribute('aria-label', 'Download media from this Instagram post');
         button.setAttribute('aria-busy', 'false');
         button.title = 'Download media from this Instagram post';
 
         const spinner = document.createElement('span');
-        spinner.className = 'igcdl-spinner';
+        spinner.className = 'igvdl-spinner';
         spinner.setAttribute('aria-hidden', 'true');
 
         const label = document.createElement('span');
@@ -1124,7 +1124,7 @@
     function ensurePositioned(host) {
         if (getComputedStyle(host).position === 'static') {
             host.style.position = 'relative';
-            host.dataset.igcdlPositioned = 'true';
+            host.dataset.igvdlPositioned = 'true';
         }
     }
 
@@ -1137,7 +1137,7 @@
 
         const existingButtons = directButtons(host);
         for (const existing of existingButtons) {
-            if (existing.dataset.igcdlCode === reference.code) return false;
+            if (existing.dataset.igvdlCode === reference.code) return false;
             existing.remove();
         }
 
@@ -1210,7 +1210,7 @@
 
     function scopeHasButton(scope, code) {
         for (const button of scope.querySelectorAll(`.${BUTTON_CLASS}`)) {
-            if (button.dataset.igcdlCode === code) return true;
+            if (button.dataset.igvdlCode === code) return true;
         }
         return false;
     }
@@ -1278,8 +1278,8 @@
         const reelMedia = currentReference && currentReference.kind === 'reel' && main
             ? chooseVisibleReel(main) : null;
         const reelHost = reelMedia ? reelMediaHost(reelMedia) : null;
-        for (const button of document.querySelectorAll(`.${BUTTON_CLASS}[data-igcdl-context="reel-route"]`)) {
-            if (!currentReference || button.dataset.igcdlCode !== currentReference.code || button.parentElement !== reelHost) {
+        for (const button of document.querySelectorAll(`.${BUTTON_CLASS}[data-igvdl-context="reel-route"]`)) {
+            if (!currentReference || button.dataset.igvdlCode !== currentReference.code || button.parentElement !== reelHost) {
                 button.remove();
             }
         }
@@ -1381,11 +1381,11 @@
                 border-color: rgba(209, 213, 219, 0.9);
             }
 
-            .${BUTTON_CLASS} .igcdl-download-icon {
+            .${BUTTON_CLASS} .igvdl-download-icon {
                 flex: 0 0 auto;
             }
 
-            .${BUTTON_CLASS} .igcdl-spinner {
+            .${BUTTON_CLASS} .igvdl-spinner {
                 display: none;
                 width: 10px;
                 height: 10px;
@@ -1393,16 +1393,16 @@
                 border: 1px solid rgba(255, 255, 255, 0.38);
                 border-top-color: #fff;
                 border-radius: 50%;
-                animation: igcdl-spin 700ms linear infinite;
+                animation: igvdl-spin 700ms linear infinite;
             }
 
-            .${BUTTON_CLASS}[data-state="resolving"] .igcdl-download-icon,
-            .${BUTTON_CLASS}[data-state="downloading"] .igcdl-download-icon {
+            .${BUTTON_CLASS}[data-state="resolving"] .igvdl-download-icon,
+            .${BUTTON_CLASS}[data-state="downloading"] .igvdl-download-icon {
                 display: none;
             }
 
-            .${BUTTON_CLASS}[data-state="resolving"] .igcdl-spinner,
-            .${BUTTON_CLASS}[data-state="downloading"] .igcdl-spinner {
+            .${BUTTON_CLASS}[data-state="resolving"] .igvdl-spinner,
+            .${BUTTON_CLASS}[data-state="downloading"] .igvdl-spinner {
                 display: block;
             }
 
@@ -1434,12 +1434,12 @@
             #${TOAST_ID}[data-tone="success"] { background: rgba(5, 122, 85, 0.97); }
             #${TOAST_ID}[data-tone="warning"] { background: rgba(180, 83, 9, 0.97); }
             #${TOAST_ID}[data-tone="error"] { background: rgba(185, 28, 28, 0.97); }
-            #${TOAST_ID}.igcdl-toast-hide {
+            #${TOAST_ID}.igvdl-toast-hide {
                 opacity: 0;
                 transform: translateX(-50%) translateY(8px);
             }
 
-            @keyframes igcdl-spin { to { transform: rotate(360deg); } }
+            @keyframes igvdl-spin { to { transform: rotate(360deg); } }
 
             @media (max-width: 520px) {
                 .${BUTTON_CLASS} {
@@ -1454,7 +1454,7 @@
 
             @media (prefers-reduced-motion: reduce) {
                 .${BUTTON_CLASS}, #${TOAST_ID} { transition: none; }
-                .${BUTTON_CLASS} .igcdl-spinner { animation-duration: 1.4s; }
+                .${BUTTON_CLASS} .igvdl-spinner { animation-duration: 1.4s; }
             }
         `;
         (document.head || document.documentElement).appendChild(style);
@@ -1483,8 +1483,8 @@
         log('log', 'ready', { version: VERSION, route: location.pathname });
     }
 
-    if (globalThis.__IGCDL_TEST_MODE__) {
-        Object.defineProperty(globalThis, '__IGCDL_TEST_API__', {
+    if (globalThis.__IGVDL_TEST_MODE__) {
+        Object.defineProperty(globalThis, '__IGVDL_TEST_API__', {
             configurable: true,
             value: Object.freeze({
                 version: VERSION,

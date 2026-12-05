@@ -1,6 +1,6 @@
-# Instagram Carousel Downloader
+# Instagram Video Downloader
 
-A lightweight Tampermonkey userscript that adds a compact `Download` button to Instagram posts, carousels, and Reels, saving every image, video, and GIF directly as individual files.
+A lightweight Tampermonkey userscript that adds a compact `Download` button to Instagram Reels, videos, posts, and multi-item carousels, saving each video, image, and GIF directly as an individual file.
 
 Everything runs locally in the browser with no external server, converter, `@require`, or telemetry.
 
@@ -8,13 +8,13 @@ Everything runs locally in the browser with no external server, converter, `@req
 
 Requires [Tampermonkey](https://www.tampermonkey.net/) (5.4.6226 or newer for Blob downloads) in a desktop browser.
 
-Open the [raw userscript](https://raw.githubusercontent.com/saintordevil/instagram-carousel-downloader/master/instagram-carousel-downloader.user.js) and confirm **Install** in Tampermonkey. Updates use the same URL automatically.
+Open the [raw userscript](https://raw.githubusercontent.com/saintordevil/instagram-video-downloader/master/instagram-video-downloader.user.js) and confirm **Install** in Tampermonkey. Updates use the same URL automatically.
 
 ## Highlights
 
 <table align="center" width="100%">
-<tr><th width="50%">Direct file downloads</th><th width="50%">Posts, carousels &amp; Reels</th></tr>
-<tr><td width="50%" valign="top">Saves each photo, video, or actual GIF directly in carousel order instead of bundling a ZIP. Picks the largest valid media candidate Instagram exposes.</td><td width="50%" valign="top">Works on profile grids, profile Reels tabs, opened posts, <code>/p/</code>, <code>/reel/</code>, <code>/reels/</code>, and legacy <code>/tv/</code> permalinks.</td></tr>
+<tr><th width="50%">Direct file downloads</th><th width="50%">Reels, videos &amp; multi-item posts</th></tr>
+<tr><td width="50%" valign="top">Saves each video, photo, or actual GIF directly in order instead of bundling a ZIP. Picks the largest valid media candidate Instagram exposes.</td><td width="50%" valign="top">Works on profile grids, profile Reels tabs, opened posts, <code>/p/</code>, <code>/reel/</code>, <code>/reels/</code>, and legacy <code>/tv/</code> permalinks.</td></tr>
 </table>
 
 <table align="center" width="100%">
@@ -39,22 +39,22 @@ Examples shown on public NASA [`@nasawebb`](https://www.instagram.com/nasawebb/)
 
 **Filenames**
 
-- Single post or Reel: `instagram_<username>_<post-code>_<type>.<ext>`
-- Multi-item carousel: `instagram_<username>_<post-code>_<NN>-of-<TT>_<type>.<ext>`
+- Single video, Reel, or photo: `instagram_<username>_<post-code>_<type>.<ext>`
+- Multi-item post: `instagram_<username>_<post-code>_<NN>-of-<TT>_<type>.<ext>`
 
 **Permissions**
 
 | Permission | Purpose |
 |---|---|
 | `GM_xmlhttpRequest` | Fetches media bytes from Instagram CDN hosts |
-| `GM_download` | Saves each image, video, or GIF through Tampermonkey |
+| `GM_download` | Saves each video, image, or GIF through Tampermonkey |
 | `@connect cdninstagram.com` | Allows media requests to Instagram CDN subdomains |
 | `@connect fbcdn.net` | Allows media requests to Meta CDN subdomains |
 
 **Notes**
 
 - Caps posts at 50 items, 15s metadata timeout, 90s per-file media timeout, and 512 MiB per file.
-- Fails closed on incomplete carousels, duplicate child IDs, or untrusted redirect hosts.
+- Fails closed on incomplete multi-item posts, duplicate child IDs, or untrusted redirect hosts.
 - Private, removed, or expired posts remain subject to your active Instagram session.
 - Only download media you are authorized to save and respect creators' rights and platform rules.
 
