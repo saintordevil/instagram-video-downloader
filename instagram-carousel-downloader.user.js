@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Instagram Carousel Downloader
 // @namespace    https://github.com/saintordevil
-// @version      1.2.1
-// @description  Download every image, video, and GIF from an Instagram post as one clearly named ZIP.
+// @version      1.3.0
+// @description  Download every image, video, and GIF from an Instagram post or Reel as individual files.
 // @author       saintordevil
 // @license      MIT
 // @homepageURL  https://github.com/saintordevil/instagram-carousel-downloader
@@ -21,7 +21,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '1.2.1';
+    const VERSION = '1.3.0';
     const PREFIX = '[IGCarouselDL]';
     const BUTTON_CLASS = 'igcdl-download-button';
     const LABEL_CLASS = 'igcdl-download-label';
@@ -32,11 +32,16 @@
     const FETCH_TIMEOUT_MS = 15_000;
     const MEDIA_FETCH_TIMEOUT_MS = 90_000;
     const URL_EXPIRY_MARGIN_SECONDS = 15 * 60;
-    const FETCH_CONCURRENCY = 2;
-    const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
-    const ZIP32_MAX_VALUE = 0xFFFF_FFFF;
-    const ZIP_UTF8_FLAG = 0x0800;
-    const CRC_YIELD_BYTES = 4 * 1024 * 1024;
+    const MAX_FILE_BYTES = 512 * 1024 * 1024;
+    const MIME_BY_EXTENSION = {
+        jpg: 'image/jpeg',
+        png: 'image/png',
+        webp: 'image/webp',
+        gif: 'image/gif',
+        mp4: 'video/mp4',
+        m4v: 'video/x-m4v',
+        mov: 'video/quicktime',
+    };
     const CAPABILITY_ERRORS = new Set([
         'not_enabled',
         'not_whitelisted',
@@ -46,7 +51,6 @@
 
     const activeRuns = new Map();
     const resetTimers = new Map();
-    const crc32Table = createCrc32Table();
     let mutationObserver = null;
     let scanFrame = 0;
     let toastTimer = 0;
@@ -293,18 +297,13 @@
     function filenameForItem(username, code, index, total, kind, extension) {
         const safeUsername = sanitizeSegment(username, 'instagram', 40);
         const safeCode = sanitizeSegment(code, 'post', 32);
+        if (total <= 1) {
+            return `instagram_${safeUsername}_${safeCode}_${kind}.${extension}`;
+        }
         const width = Math.max(2, String(total).length);
         const ordinal = String(index + 1).padStart(width, '0');
         const totalText = String(total).padStart(width, '0');
         return `instagram_${safeUsername}_${safeCode}_${ordinal}-of-${totalText}_${kind}.${extension}`;
-    }
-
-    function filenameForArchive(username, code, total) {
-        const safeUsername = sanitizeSegment(username, 'instagram', 40);
-        const safeCode = sanitizeSegment(code, 'post', 64);
-        const itemCount = String(total).padStart(2, '0');
-        const suffix = total === 1 ? 'item' : 'items';
-        return `instagram_${safeUsername}_${safeCode}_${itemCount}-${suffix}.zip`;
     }
 
     function buildDownloadPlan(post, reference) {
@@ -546,7 +545,7 @@
     }
 
     function cancellationError() {
-        const error = new Error('Instagram ZIP preparation was cancelled.');
+        const error = new Error('Instagram download was cancelled.');
         error.name = 'AbortError';
         return error;
     }
@@ -587,20 +586,6 @@
         throw new Error('Instagram returned an invalid media response.');
     }
 
-    function recordInFlightProgress(run, itemIndex, loadedValue) {
-        const loaded = Number(loadedValue);
-        if (!Number.isFinite(loaded) || loaded < 0 || run.sizeLimitExceeded) return;
-        const previous = run.inFlightBytes.get(itemIndex) || 0;
-        run.inFlightBytes.set(itemIndex, Math.max(previous, loaded));
-        let inFlightTotal = 0;
-        for (const value of run.inFlightBytes.values()) inFlightTotal += value;
-        if (run.bytesFetched + inFlightTotal > MAX_ARCHIVE_BYTES) {
-            run.sizeLimitExceeded = true;
-            run.haltNew = true;
-            abortActiveHandles(run);
-        }
-    }
-
     function fetchMediaBytes(item, run) {
         return new Promise((resolve) => {
             const requestApi = getRequestApi();
@@ -620,7 +605,6 @@
                 if (settled) return;
                 settled = true;
                 run.controller.signal.removeEventListener('abort', onAbort);
-                run.inFlightBytes.delete(item.index);
                 if (handle) run.handles.delete(handle);
                 resolve(result);
             };
@@ -639,7 +623,6 @@
                 return;
             }
             run.controller.signal.addEventListener('abort', onAbort, { once: true });
-            run.inFlightBytes.set(item.index, 0);
 
             try {
                 handle = requestApi({
@@ -648,7 +631,16 @@
                     responseType: 'arraybuffer',
                     timeout: MEDIA_FETCH_TIMEOUT_MS,
                     headers: { Accept: '*/*' },
-                    onprogress: (progress) => recordInFlightProgress(run, item.index, progress && progress.loaded),
+                    onprogress: (progress) => {
+                        const loaded = Number(progress && progress.loaded);
+                        if (!Number.isFinite(loaded) || loaded <= MAX_FILE_BYTES || settled) return;
+                        finish({ status: 'failed', code: 'file_too_large' });
+                        try {
+                            if (handle && typeof handle.abort === 'function') handle.abort();
+                        } catch {
+                            // Ignore late abort errors after settling.
+                        }
+                    },
                     onload: async (response) => {
                         try {
                             const status = Number(response && response.status);
@@ -678,6 +670,10 @@
                                 finish({ status: 'failed', code: 'empty_media' });
                                 return;
                             }
+                            if (bytes.byteLength > MAX_FILE_BYTES) {
+                                finish({ status: 'failed', code: 'file_too_large' });
+                                return;
+                            }
                             finish({ status: 'success', code: 'success', bytes, contentType });
                         } catch {
                             finish({ status: 'failed', code: 'invalid_media_response' });
@@ -704,8 +700,8 @@
             button.dataset.state = state;
             button.setAttribute('aria-busy', String(state === 'resolving' || state === 'downloading'));
             button.title = state === 'resolving' || state === 'downloading'
-                ? 'Click again to cancel this ZIP preparation'
-                : 'Download all media from this Instagram post as one ZIP';
+                ? 'Click again to cancel this download'
+                : 'Download media from this Instagram post';
             const labelNode = button.querySelector(`.${LABEL_CLASS}`);
             if (labelNode) labelNode.textContent = label;
         }
@@ -722,7 +718,7 @@
                 if (button.dataset.igcdlCode !== code || button.dataset.state !== expectedState) continue;
                 button.dataset.state = 'idle';
                 button.setAttribute('aria-busy', 'false');
-                button.title = 'Download all media from this Instagram post as one ZIP';
+                button.title = 'Download media from this Instagram post';
                 const labelNode = button.querySelector(`.${LABEL_CLASS}`);
                 if (labelNode) labelNode.textContent = 'Download';
             }
@@ -759,246 +755,41 @@
         }
     }
 
-    async function fetchArchiveItems(plan, run) {
-        run.total = plan.total;
-        run.files = new Array(plan.total);
-        setButtonState(run.code, 'downloading', `Fetch 0/${plan.total}`);
-
-        let nextIndex = 0;
-        let firstFailure = null;
-        const worker = async () => {
-            while (!run.haltNew && !run.controller.signal.aborted) {
-                const itemIndex = nextIndex;
-                nextIndex += 1;
-                if (itemIndex >= plan.items.length) return;
-
-                const item = plan.items[itemIndex];
-                const result = await fetchMediaBytes(item, run);
-                if (run.sizeLimitExceeded) {
-                    firstFailure = firstFailure || {
-                        index: itemIndex,
-                        code: 'archive_too_large',
-                        message: 'The Instagram post is too large to package safely in memory.',
-                    };
-                    run.haltNew = true;
-                    abortActiveHandles(run);
-                    return;
-                }
-                if (result.status === 'success') {
-                    if (run.bytesFetched + result.bytes.byteLength > MAX_ARCHIVE_BYTES) {
-                        run.sizeLimitExceeded = true;
-                        firstFailure = firstFailure || {
-                            index: itemIndex,
-                            code: 'archive_too_large',
-                            message: 'The Instagram post is too large to package safely in memory.',
-                        };
-                        run.haltNew = true;
-                        abortActiveHandles(run);
-                        return;
-                    }
-                    run.files[itemIndex] = { ...item, bytes: result.bytes, contentType: result.contentType };
-                    run.fetched += 1;
-                    run.bytesFetched += result.bytes.byteLength;
-
-                    setButtonState(run.code, 'downloading', `Fetch ${run.fetched}/${run.total}`);
-                    log('log', 'media-fetched', {
-                        post: shortCode(run.code),
-                        item: `${item.index + 1}/${run.total}`,
-                        kind: item.kind,
-                        bytes: result.bytes.byteLength,
-                    });
-                    continue;
-                }
-
-                if (result.status === 'cancelled' && (run.userCancelled || run.controller.signal.aborted)) return;
-                if (!firstFailure) {
-                    firstFailure = {
-                        index: itemIndex,
-                        code: result.code,
-                        message: `Could not fetch carousel item ${itemIndex + 1}.`,
-                    };
-                    log('error', 'media-fetch-failed', {
-                        post: shortCode(run.code),
-                        item: `${item.index + 1}/${run.total}`,
-                        kind: item.kind,
-                        reason: result.code,
-                    });
-                }
-                run.haltNew = true;
-                abortActiveHandles(run);
-                return;
-            }
-        };
-
-        const workerCount = Math.min(FETCH_CONCURRENCY, plan.items.length);
-        await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-        if (run.userCancelled || run.controller.signal.aborted) throw cancellationError();
-        if (firstFailure) {
-            run.failure = { index: firstFailure.index, code: firstFailure.code };
-            throw new Error(firstFailure.message);
-        }
-        if (run.files.filter(Boolean).length !== plan.total) {
-            throw new Error('Instagram media collection ended before every item was fetched.');
-        }
-        return run.files;
-    }
-
-    function createCrc32Table() {
-        const table = new Uint32Array(256);
-        for (let index = 0; index < 256; index += 1) {
-            let value = index;
-            for (let bit = 0; bit < 8; bit += 1) {
-                value = (value & 1) ? (0xEDB8_8320 ^ (value >>> 1)) : (value >>> 1);
-            }
-            table[index] = value >>> 0;
-        }
-        return table;
-    }
-
-    function yieldToBrowser() {
+    function yieldToBrowser(signal) {
         const testDelay = globalThis.__IGCDL_TEST_MODE__
             ? Math.max(0, Number(globalThis.__IGCDL_TEST_YIELD_DELAY_MS__) || 0)
             : 0;
-        return new Promise((resolve) => setTimeout(resolve, testDelay));
+        return new Promise((resolve) => {
+            if (signal && signal.aborted) {
+                resolve();
+                return;
+            }
+            const onAbort = () => {
+                clearTimeout(timer);
+                resolve();
+            };
+            const timer = setTimeout(() => {
+                if (signal) signal.removeEventListener('abort', onAbort);
+                resolve();
+            }, testDelay);
+            if (signal) signal.addEventListener('abort', onAbort, { once: true });
+        });
     }
 
-    async function crc32Bytes(bytes, signal) {
-        let crc = 0xFFFF_FFFF;
-        for (let offset = 0; offset < bytes.byteLength; offset += CRC_YIELD_BYTES) {
-            if (signal.aborted) throw cancellationError();
-            const end = Math.min(bytes.byteLength, offset + CRC_YIELD_BYTES);
-            for (let index = offset; index < end; index += 1) {
-                crc = crc32Table[(crc ^ bytes[index]) & 0xFF] ^ (crc >>> 8);
-            }
-            if (end < bytes.byteLength) await yieldToBrowser();
+    function kindLabel(kind) {
+        if (kind === 'gif') return 'GIF';
+        if (kind === 'video') return 'video';
+        return 'image';
+    }
+
+    function mimeTypeForItem(item, responseContentType) {
+        if (responseContentType && responseContentType !== 'application/octet-stream') {
+            return responseContentType;
         }
-        return (crc ^ 0xFFFF_FFFF) >>> 0;
+        return MIME_BY_EXTENSION[item.extension] || 'application/octet-stream';
     }
 
-    function dosTimestamp(date) {
-        const year = Math.min(2107, Math.max(1980, date.getFullYear()));
-        return {
-            time: ((date.getHours() & 0x1F) << 11)
-                | ((date.getMinutes() & 0x3F) << 5)
-                | (Math.floor(date.getSeconds() / 2) & 0x1F),
-            date: (((year - 1980) & 0x7F) << 9)
-                | (((date.getMonth() + 1) & 0x0F) << 5)
-                | (date.getDate() & 0x1F),
-        };
-    }
-
-    function createLocalFileHeader(nameLength, size, crc, timestamp) {
-        const header = new Uint8Array(30);
-        const view = new DataView(header.buffer);
-        view.setUint32(0, 0x0403_4B50, true);
-        view.setUint16(4, 20, true);
-        view.setUint16(6, ZIP_UTF8_FLAG, true);
-        view.setUint16(8, 0, true);
-        view.setUint16(10, timestamp.time, true);
-        view.setUint16(12, timestamp.date, true);
-        view.setUint32(14, crc, true);
-        view.setUint32(18, size, true);
-        view.setUint32(22, size, true);
-        view.setUint16(26, nameLength, true);
-        view.setUint16(28, 0, true);
-        return header;
-    }
-
-    function createCentralDirectoryHeader(nameLength, size, crc, timestamp, localOffset) {
-        const header = new Uint8Array(46);
-        const view = new DataView(header.buffer);
-        view.setUint32(0, 0x0201_4B50, true);
-        view.setUint16(4, 20, true);
-        view.setUint16(6, 20, true);
-        view.setUint16(8, ZIP_UTF8_FLAG, true);
-        view.setUint16(10, 0, true);
-        view.setUint16(12, timestamp.time, true);
-        view.setUint16(14, timestamp.date, true);
-        view.setUint32(16, crc, true);
-        view.setUint32(20, size, true);
-        view.setUint32(24, size, true);
-        view.setUint16(28, nameLength, true);
-        view.setUint16(30, 0, true);
-        view.setUint16(32, 0, true);
-        view.setUint16(34, 0, true);
-        view.setUint16(36, 0, true);
-        view.setUint32(38, 0, true);
-        view.setUint32(42, localOffset, true);
-        return header;
-    }
-
-    function createEndOfCentralDirectory(entryCount, centralSize, centralOffset) {
-        const record = new Uint8Array(22);
-        const view = new DataView(record.buffer);
-        view.setUint32(0, 0x0605_4B50, true);
-        view.setUint16(4, 0, true);
-        view.setUint16(6, 0, true);
-        view.setUint16(8, entryCount, true);
-        view.setUint16(10, entryCount, true);
-        view.setUint32(12, centralSize, true);
-        view.setUint32(16, centralOffset, true);
-        view.setUint16(20, 0, true);
-        return record;
-    }
-
-    async function createStoredZip(files, signal, onProgress) {
-        if (!Array.isArray(files) || files.length === 0 || files.length >= 0xFFFF) {
-            throw new Error('The ZIP entry count was invalid.');
-        }
-
-        const encoder = new TextEncoder();
-        const localParts = [];
-        const centralParts = [];
-        const timestamp = dosTimestamp(new Date());
-        let localOffset = 0;
-        let centralSize = 0;
-
-        for (let index = 0; index < files.length; index += 1) {
-            if (signal.aborted) throw cancellationError();
-            const file = files[index];
-            const bytes = file && file.bytes;
-            if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
-                throw new Error(`ZIP entry ${index + 1} had no media bytes.`);
-            }
-            if (bytes.byteLength >= ZIP32_MAX_VALUE) {
-                throw new Error(`ZIP entry ${index + 1} exceeded the ZIP32 size limit.`);
-            }
-
-            const nameBytes = encoder.encode(file.filename);
-            if (nameBytes.byteLength === 0 || nameBytes.byteLength > 0xFFFF) {
-                throw new Error(`ZIP entry ${index + 1} had an invalid filename.`);
-            }
-
-            const crc = await crc32Bytes(bytes, signal);
-            const localHeader = createLocalFileHeader(nameBytes.byteLength, bytes.byteLength, crc, timestamp);
-            const centralHeader = createCentralDirectoryHeader(
-                nameBytes.byteLength,
-                bytes.byteLength,
-                crc,
-                timestamp,
-                localOffset,
-            );
-            localParts.push(localHeader, nameBytes, bytes);
-            centralParts.push(centralHeader, nameBytes);
-
-            localOffset += localHeader.byteLength + nameBytes.byteLength + bytes.byteLength;
-            centralSize += centralHeader.byteLength + nameBytes.byteLength;
-            if (localOffset >= ZIP32_MAX_VALUE || centralSize >= ZIP32_MAX_VALUE) {
-                throw new Error('The Instagram ZIP exceeded the ZIP32 archive limit.');
-            }
-            onProgress(index + 1, files.length);
-            await yieldToBrowser();
-        }
-
-        if (localOffset + centralSize + 22 >= ZIP32_MAX_VALUE) {
-            throw new Error('The Instagram ZIP exceeded the ZIP32 archive limit.');
-        }
-        const endRecord = createEndOfCentralDirectory(files.length, centralSize, localOffset);
-        return new Blob([...localParts, ...centralParts, endRecord], { type: 'application/zip' });
-    }
-
-    function downloadArchive(blob, filename, run) {
+    function downloadFile(blob, filename, run) {
         return new Promise((resolve) => {
             const downloadApi = getDownloadApi();
             if (!downloadApi) {
@@ -1019,7 +810,7 @@
                 try {
                     if (handle && typeof handle.abort === 'function') handle.abort();
                 } catch {
-                    // The browser may have already completed the one archive download.
+                    // The browser may have already completed the file download.
                 }
                 finish({ status: 'cancelled', code: 'cancelled', capabilityFailure: false });
             };
@@ -1048,6 +839,92 @@
         });
     }
 
+    async function downloadPlanItems(plan, run) {
+        run.total = plan.total;
+
+        for (let index = 0; index < plan.items.length; index += 1) {
+            if (run.haltNew || run.userCancelled || run.controller.signal.aborted) break;
+
+            const item = plan.items[index];
+            setButtonState(
+                run.code,
+                'downloading',
+                plan.total === 1 ? 'Downloading' : `Fetch ${index + 1}/${plan.total}`,
+            );
+
+            const fetched = await fetchMediaBytes(item, run);
+            if (run.userCancelled || run.controller.signal.aborted) throw cancellationError();
+
+            if (fetched.status !== 'success') {
+                run.failures.push({ index, kind: item.kind, code: fetched.code, stage: 'fetch' });
+                log('error', 'media-fetch-failed', {
+                    post: shortCode(run.code),
+                    item: `${index + 1}/${plan.total}`,
+                    kind: item.kind,
+                    reason: fetched.code,
+                });
+                if (index + 1 < plan.items.length) await yieldToBrowser(run.controller.signal);
+                continue;
+            }
+
+            const byteLength = fetched.bytes.byteLength;
+            let blob = new Blob([fetched.bytes], { type: mimeTypeForItem(item, fetched.contentType) });
+            fetched.bytes = null;
+            run.fetched += 1;
+            run.bytesFetched += byteLength;
+
+            log('log', 'media-fetched', {
+                post: shortCode(run.code),
+                item: `${index + 1}/${plan.total}`,
+                kind: item.kind,
+                bytes: byteLength,
+            });
+
+            setButtonState(
+                run.code,
+                'downloading',
+                plan.total === 1 ? 'Saving' : `Save ${index + 1}/${plan.total}`,
+            );
+
+            const saved = await downloadFile(blob, item.filename, run);
+            blob = null;
+            if (saved.status === 'cancelled' || run.userCancelled || run.controller.signal.aborted) {
+                throw cancellationError();
+            }
+
+            if (saved.status === 'success') {
+                run.saved += 1;
+                log('log', 'media-saved', {
+                    post: shortCode(run.code),
+                    item: `${index + 1}/${plan.total}`,
+                    kind: item.kind,
+                    bytes: byteLength,
+                });
+            } else {
+                run.failures.push({
+                    index,
+                    kind: item.kind,
+                    code: saved.code,
+                    stage: 'save',
+                    capabilityFailure: Boolean(saved.capabilityFailure),
+                });
+                log('error', 'media-save-failed', {
+                    post: shortCode(run.code),
+                    item: `${index + 1}/${plan.total}`,
+                    kind: item.kind,
+                    reason: saved.code,
+                });
+                if (saved.capabilityFailure) {
+                    run.capabilityFailure = saved.code;
+                    run.haltNew = true;
+                    break;
+                }
+            }
+
+            if (index + 1 < plan.items.length) await yieldToBrowser(run.controller.signal);
+        }
+    }
+
     function cancelRun(run) {
         if (!run || run.userCancelled || run.controller.signal.aborted) return;
         run.userCancelled = true;
@@ -1055,10 +932,14 @@
         run.controller.abort();
         abortActiveHandles(run);
         setButtonState(run.code, 'cancelled', 'Cancelled');
-        showToast('Instagram ZIP preparation cancelled.', 'info');
-        log('warn', 'zip-cancelled', {
+        const message = run.saved > 0
+            ? `Cancelled after saving ${run.saved} of ${run.total} Instagram files.`
+            : 'Instagram download cancelled.';
+        showToast(message, 'info');
+        log('warn', 'download-cancelled', {
             post: shortCode(run.code),
             fetched: run.fetched,
+            saved: run.saved,
             total: run.total || null,
         });
     }
@@ -1082,11 +963,9 @@
             handles: new Set(),
             total: 0,
             fetched: 0,
+            saved: 0,
             bytesFetched: 0,
-            inFlightBytes: new Map(),
-            sizeLimitExceeded: false,
-            files: [],
-            failure: null,
+            failures: [],
             userCancelled: false,
             haltNew: false,
             capabilityFailure: null,
@@ -1094,7 +973,7 @@
         activeRuns.set(reference.code, run);
 
         setButtonState(reference.code, 'resolving', 'Finding media');
-        log('log', 'zip-click', { post: shortCode(reference.code) });
+        log('log', 'download-click', { post: shortCode(reference.code) });
 
         let terminalState = 'failed';
         try {
@@ -1111,33 +990,55 @@
                 gifs: plan.items.filter((item) => item.kind === 'gif').length,
             });
 
-            const files = await fetchArchiveItems(plan, run);
-            setButtonState(reference.code, 'downloading', `Pack 0/${plan.total}`);
-            const archive = await createStoredZip(files, run.controller.signal, (completed, total) => {
-                setButtonState(reference.code, 'downloading', `Pack ${completed}/${total}`);
-            });
-            if (run.controller.signal.aborted) throw cancellationError();
+            await downloadPlanItems(plan, run);
+            if (run.userCancelled || run.controller.signal.aborted) throw cancellationError();
 
-            const archiveName = filenameForArchive(plan.username, plan.code, plan.total);
-            setButtonState(reference.code, 'downloading', 'Saving ZIP');
-            const result = await downloadArchive(archive, archiveName, run);
-            if (result.status === 'cancelled') throw cancellationError();
-            if (result.status !== 'success') {
-                run.capabilityFailure = result.capabilityFailure ? result.code : null;
-                throw new Error(result.capabilityFailure
-                    ? 'Tampermonkey ZIP download permission is unavailable.'
-                    : 'The Instagram ZIP could not be saved.');
+            if (run.capabilityFailure) {
+                throw new Error('Tampermonkey download permission is unavailable.');
             }
 
-            terminalState = 'complete';
-            setButtonState(reference.code, 'complete', `Done ${plan.total}`);
-            showToast(`Downloaded one ZIP containing all ${plan.total} Instagram items.`, 'success');
-            log('log', 'zip-complete', {
-                post: shortCode(reference.code),
-                files: plan.total,
-                mediaBytes: run.bytesFetched,
-                archiveBytes: archive.size,
-            });
+            if (run.saved === plan.total) {
+                terminalState = 'complete';
+                setButtonState(reference.code, 'complete', plan.total === 1 ? 'Done' : `Done ${plan.total}`);
+                const doneMessage = plan.total === 1
+                    ? `Downloaded Instagram ${kindLabel(plan.items[0].kind)}.`
+                    : `Downloaded all ${plan.total} Instagram files.`;
+                showToast(doneMessage, 'success');
+                log('log', 'download-complete', {
+                    post: shortCode(reference.code),
+                    files: run.saved,
+                    mediaBytes: run.bytesFetched,
+                });
+                return;
+            }
+
+            if (run.saved > 0) {
+                terminalState = 'partial';
+                setButtonState(reference.code, 'partial', `Saved ${run.saved}/${plan.total}`);
+                showToast(
+                    `Saved ${run.saved} of ${plan.total} Instagram files (${run.failures.length} failed).`,
+                    'warning',
+                );
+                log('warn', 'download-partial', {
+                    post: shortCode(reference.code),
+                    saved: run.saved,
+                    failed: run.failures.length,
+                    total: plan.total,
+                    mediaBytes: run.bytesFetched,
+                });
+                return;
+            }
+
+            const firstFailure = run.failures[0];
+            if (firstFailure && firstFailure.code === 'file_too_large') {
+                throw new Error('The Instagram file is too large to download safely in memory.');
+            }
+            if (firstFailure && firstFailure.stage === 'save') {
+                throw new Error('The Instagram media file could not be saved.');
+            }
+            throw new Error(plan.total === 1
+                ? 'Could not download the Instagram media file.'
+                : `Could not fetch carousel item ${(firstFailure ? firstFailure.index : 0) + 1}.`);
         } catch (error) {
             if (run.userCancelled || run.controller.signal.aborted) {
                 terminalState = 'cancelled';
@@ -1149,14 +1050,12 @@
             const message = error instanceof Error ? error.message : 'Unknown extraction error.';
             setButtonState(reference.code, 'failed', 'Try again');
             showToast(message, 'error');
-            log('error', 'batch-exception', {
+            log('error', 'download-exception', {
                 post: shortCode(reference.code),
                 reason: message,
             });
         } finally {
             run.handles.clear();
-            run.inFlightBytes.clear();
-            run.files.length = 0;
             if (activeRuns.get(reference.code) === run) activeRuns.delete(reference.code);
             scheduleButtonReset(reference.code, terminalState);
         }
@@ -1188,9 +1087,9 @@
         button.dataset.igcdlPermalink = reference.permalink;
         button.dataset.igcdlContext = context;
         button.dataset.state = 'idle';
-        button.setAttribute('aria-label', 'Download all media from this Instagram post as one ZIP');
+        button.setAttribute('aria-label', 'Download media from this Instagram post');
         button.setAttribute('aria-busy', 'false');
-        button.title = 'Download all media from this Instagram post as one ZIP';
+        button.title = 'Download media from this Instagram post';
 
         const spinner = document.createElement('span');
         spinner.className = 'igcdl-spinner';
@@ -1595,9 +1494,7 @@
                 findMediaInDocument,
                 buildDownloadPlan,
                 filenameForItem,
-                filenameForArchive,
                 mediaUrlNearExpiry,
-                createStoredZip,
                 scanForButtons,
                 scheduleScan,
                 activeRunCount: () => activeRuns.size,
